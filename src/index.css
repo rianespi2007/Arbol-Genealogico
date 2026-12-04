@@ -1,0 +1,61 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-ivory: #FBF9F5;
+  --color-linen: #F3EFE6;
+  --color-parchment: #E8E1D3;
+  --color-ink: #1C1917;
+  --color-ink-muted: #57534E;
+  --color-forest: #14532D;
+  --color-forest-deep: #0F3D22;
+  --color-sage: #4D7C5D;
+  --color-bronze: #785E3A;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #FBF9F5;
+    color: #1C1917;
+  }
+
+  h1, h2, .font-editorial {
+    font-family: var(--font-serif);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.react-flow__node {
+  cursor: pointer;
+}
+
+.react-flow__controls {
+  box-shadow: 0 1px 3px rgba(28, 25, 23, 0.08);
+  border: 1px solid #E4DDD0;
+  border-radius: 0.75rem;
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  background-color: #FFFFFF;
+  border-bottom: 1px solid #E4DDD0;
+  color: #1C1917;
+}
+
+.react-flow__controls-button:hover {
+  background-color: #F3EFE6;
+}
+
+.react-flow__minimap {
+  border: 1px solid #E4DDD0;
+  border-radius: 0.75rem;
+  overflow: hidden;
+  background-color: #FBF9F5;
+}

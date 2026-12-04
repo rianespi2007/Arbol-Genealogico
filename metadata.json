@@ -1,0 +1,8 @@
+{
+  "name": "Archivo Familiar — Genealogía y Legado",
+  "description": "Plataforma web colaborativa de archivo familiar y árbol genealógico interactivo sobre PostgreSQL y Supabase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
