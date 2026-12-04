@@ -1,12 +1,42 @@
 import type { Edge, Node } from '@xyflow/react';
 import type {
+  EdgeCurveStyle,
   ParentChildRelation,
   Person,
   SiblingRelation,
   TreeDataset,
+  TreeEdgePref,
   TreeFocusMode,
+  TreeLayoutState,
   UnionRelation,
 } from '../types/genealogy';
+
+export type GenealogyEdgeKind = 'parent_child' | 'union' | 'union_child' | 'sibling';
+export type { EdgeCurveStyle };
+export type CustomEdgePref = TreeEdgePref;
+export type CustomTreeLayoutState = TreeLayoutState;
+
+export interface GenealogyEdgePayload {
+  kind: GenealogyEdgeKind;
+  relationId: string;
+  secondaryRelationId?: string;
+  unionGroupId?: string;
+  parentChildRole?: ParentChildRelation['relation_role'];
+  unionType?: UnionRelation['union_type'];
+  unionStatus?: UnionRelation['status'];
+  siblingType?: SiblingRelation['sibling_type'];
+  sourcePersonId?: string;
+  targetPersonId?: string;
+  partnerAId?: string;
+  partnerBId?: string;
+  unionId?: string;
+}
+
+export type GenealogyEdgeData = GenealogyEdgePayload & {
+  defaultType: EdgeCurveStyle;
+  defaultSourceHandle: string;
+  defaultTargetHandle: string;
+} & Record<string, unknown>;
 
 export interface PersonNodeData extends Record<string, unknown> {
   person: Person;
@@ -26,9 +56,13 @@ export interface PersonNodeData extends Record<string, unknown> {
 
 export interface UnionNodeData extends Record<string, unknown> {
   union: UnionRelation;
+  leftPartnerId: string;
+  rightPartnerId: string;
+  canEdit: boolean;
 }
 
 export type GenealogyFlowNode = Node<PersonNodeData, 'personNode'> | Node<UnionNodeData, 'unionNode'>;
+export type GenealogyFlowEdge = Edge<GenealogyEdgeData>;
 
 interface LayoutOptions {
   dataset: TreeDataset;
@@ -37,6 +71,7 @@ interface LayoutOptions {
   collapsedIds: Set<string>;
   searchQuery: string;
   canEdit: boolean;
+  customLayout?: CustomTreeLayoutState;
   onSelectPerson: (personId: string) => void;
   onToggleCollapse: (personId: string) => void;
   onQuickAddRelative: (
@@ -45,10 +80,7 @@ interface LayoutOptions {
   ) => void;
 }
 
-function collectAncestors(
-  startId: string,
-  pcr: ParentChildRelation[]
-): Set<string> {
+function collectAncestors(startId: string, pcr: ParentChildRelation[]): Set<string> {
   const result = new Set<string>([startId]);
   const queue = [startId];
   while (queue.length > 0) {
@@ -63,10 +95,7 @@ function collectAncestors(
   return result;
 }
 
-function collectDescendants(
-  startId: string,
-  pcr: ParentChildRelation[]
-): Set<string> {
+function collectDescendants(startId: string, pcr: ParentChildRelation[]): Set<string> {
   const result = new Set<string>([startId]);
   const queue = [startId];
   while (queue.length > 0) {
@@ -83,7 +112,7 @@ function collectDescendants(
 
 export function buildGenealogyGraph(options: LayoutOptions): {
   nodes: GenealogyFlowNode[];
-  edges: Edge[];
+  edges: GenealogyFlowEdge[];
   visiblePersonCount: number;
 } {
   const {
@@ -93,10 +122,12 @@ export function buildGenealogyGraph(options: LayoutOptions): {
     collapsedIds,
     searchQuery,
     canEdit,
+    customLayout,
     onSelectPerson,
     onToggleCollapse,
     onQuickAddRelative,
   } = options;
+  const activeCustomLayout = customLayout;
 
   const { persons, parentChildRelations, unions, siblingRelations, generationsByPersonId } = dataset;
 
@@ -115,7 +146,6 @@ export function buildGenealogyGraph(options: LayoutOptions): {
       const anc = collectAncestors(focusPersonId, parentChildRelations);
       const desc = collectDescendants(focusPersonId, parentChildRelations);
       allowedIds = new Set([...anc, ...desc]);
-      // Also include partners and siblings of focal person
       for (const u of unions) {
         if (u.partner_a_id === focusPersonId) allowedIds.add(u.partner_b_id);
         if (u.partner_b_id === focusPersonId) allowedIds.add(u.partner_a_id);
@@ -127,12 +157,14 @@ export function buildGenealogyGraph(options: LayoutOptions): {
     }
   }
 
-  // 2. Apply branch collapsing (hide descendants of collapsed parents unless reachable via another non-collapsed parent)
+  // 2. Apply branch collapsing
   const hiddenByCollapse = new Set<string>();
   const childrenByParent = new Map<string, string[]>();
   const parentsByChild = new Map<string, string[]>();
+  const pcrByPairKey = new Map<string, ParentChildRelation>();
 
   for (const rel of parentChildRelations) {
+    pcrByPairKey.set(`${rel.parent_id}:${rel.child_id}`, rel);
     if (!allowedIds.has(rel.parent_id) || !allowedIds.has(rel.child_id)) continue;
     const cList = childrenByParent.get(rel.parent_id) || [];
     cList.push(rel.child_id);
@@ -177,7 +209,6 @@ export function buildGenealogyGraph(options: LayoutOptions): {
 
   const sortedGenerations = Array.from(byGeneration.keys()).sort((a, b) => a - b);
 
-  // Pair partners so they sit next to each other
   const visibleUnions = unions.filter(
     (u) => visibleIds.has(u.partner_a_id) && visibleIds.has(u.partner_b_id)
   );
@@ -199,10 +230,8 @@ export function buildGenealogyGraph(options: LayoutOptions): {
 
   const positionById = new Map<string, { x: number; y: number }>();
 
-  // First pass: place generation 0..N keeping couples adjacent and centering rows
   for (const gen of sortedGenerations) {
     const rowPersons = [...(byGeneration.get(gen) || [])];
-    // Sort by parent average X if available, else birth date
     rowPersons.sort((a, b) => {
       const aParents = (parentsByChild.get(a.id) || []).filter((pid) => positionById.has(pid));
       const bParents = (parentsByChild.get(b.id) || []).filter((pid) => positionById.has(pid));
@@ -216,7 +245,6 @@ export function buildGenealogyGraph(options: LayoutOptions): {
       return (a.birth_date || '9999').localeCompare(b.birth_date || '9999');
     });
 
-    // Cluster couples together
     const placedInRow = new Set<string>();
     const orderedUnits: Person[][] = [];
     for (const p of rowPersons) {
@@ -239,7 +267,6 @@ export function buildGenealogyGraph(options: LayoutOptions): {
       orderedUnits.push(unit);
     }
 
-    // Calculate total width of row to center horizontally around x = 0
     let totalRowWidth = 0;
     orderedUnits.forEach((unit, idx) => {
       totalRowWidth += unit.length * CARD_WIDTH + (unit.length === 2 ? COUPLE_GAP_X : 0);
@@ -251,7 +278,8 @@ export function buildGenealogyGraph(options: LayoutOptions): {
 
     orderedUnits.forEach((unit) => {
       unit.forEach((person, uIdx) => {
-        positionById.set(person.id, { x: cursorX, y });
+        const customPos = activeCustomLayout?.positions?.[person.id];
+        positionById.set(person.id, customPos ? { ...customPos } : { x: cursorX, y });
         cursorX += CARD_WIDTH + (uIdx < unit.length - 1 ? COUPLE_GAP_X : 0);
       });
       cursorX += CARD_GAP_X;
@@ -270,6 +298,7 @@ export function buildGenealogyGraph(options: LayoutOptions): {
       id: person.id,
       type: 'personNode',
       position: pos,
+      draggable: canEdit,
       data: {
         person,
         generation: (generationsByPersonId[person.id] ?? 0) + 1,
@@ -285,117 +314,251 @@ export function buildGenealogyGraph(options: LayoutOptions): {
     };
   });
 
-  const edges: Edge[] = [];
+  const edges: GenealogyFlowEdge[] = [];
   const handledChildViaUnion = new Set<string>();
+  const edgePrefs = activeCustomLayout?.edgePrefs || {};
 
-  // 4. Create Union nodes & Edges for adjacent couples
+  const VALID_EDGE_HANDLES = new Set(['top', 'bottom', 'left', 'right']);
+  const VALID_EDGE_CURVES = new Set<EdgeCurveStyle>(['smoothstep', 'default', 'straight', 'step']);
+
+  const makeEdge = (
+    id: string,
+    source: string,
+    target: string,
+    defaultSourceHandle: string,
+    defaultTargetHandle: string,
+    defaultType: EdgeCurveStyle,
+    baseStyle: { stroke: string; strokeWidth: number; strokeDasharray?: string },
+    data: GenealogyEdgePayload,
+    reconnectable: boolean | 'source' | 'target'
+  ): GenealogyFlowEdge => {
+    const pref = edgePrefs[id];
+    const resolvedSourceHandle =
+      pref?.sourceHandle && VALID_EDGE_HANDLES.has(pref.sourceHandle)
+        ? pref.sourceHandle
+        : defaultSourceHandle;
+    const resolvedTargetHandle =
+      pref?.targetHandle && VALID_EDGE_HANDLES.has(pref.targetHandle)
+        ? pref.targetHandle
+        : defaultTargetHandle;
+    const resolvedType =
+      pref?.edgeType && VALID_EDGE_CURVES.has(pref.edgeType) ? pref.edgeType : defaultType;
+    return {
+      id,
+      source,
+      target,
+      sourceHandle: resolvedSourceHandle,
+      targetHandle: resolvedTargetHandle,
+      type: resolvedType,
+      selectable: canEdit,
+      focusable: canEdit,
+      reconnectable: canEdit ? reconnectable : false,
+      interactionWidth: canEdit ? 24 : 0,
+      style: baseStyle,
+      data: {
+        ...data,
+        defaultType,
+        defaultSourceHandle,
+        defaultTargetHandle,
+      },
+    };
+  };
+
+  // 4. Create Union nodes & Edges
   for (const union of unionByPairKey.values()) {
     const posA = positionById.get(union.partner_a_id);
     const posB = positionById.get(union.partner_b_id);
     if (!posA || !posB) continue;
 
     const unionNodeId = `union:${union.id}`;
-    const sameRow = Math.abs(posA.y - posB.y) < 10;
+    const hasCustomPosA = Boolean(activeCustomLayout?.positions?.[union.partner_a_id]);
+    const hasCustomPosB = Boolean(activeCustomLayout?.positions?.[union.partner_b_id]);
+    const sameRow = Math.abs(posA.y - posB.y) < 10 || hasCustomPosA || hasCustomPosB;
 
     if (sameRow) {
+      const leftId = posA.x <= posB.x ? union.partner_a_id : union.partner_b_id;
+      const rightId = posA.x <= posB.x ? union.partner_b_id : union.partner_a_id;
       const leftPos = posA.x <= posB.x ? posA : posB;
       const rightPos = posA.x <= posB.x ? posB : posA;
+
       const midX = (leftPos.x + CARD_WIDTH + rightPos.x) / 2 - 14;
-      const midY = leftPos.y + 48;
+      const midY = (leftPos.y + rightPos.y) / 2 + 48;
+      const customUnionPos = activeCustomLayout?.positions?.[unionNodeId];
 
       nodes.push({
         id: unionNodeId,
         type: 'unionNode',
-        position: { x: midX, y: midY },
+        position: customUnionPos ? { ...customUnionPos } : { x: midX, y: midY },
         selectable: false,
-        draggable: false,
-        data: { union },
+        draggable: canEdit,
+        data: { union, leftPartnerId: leftId, rightPartnerId: rightId, canEdit },
       });
 
-      const leftId = posA.x <= posB.x ? union.partner_a_id : union.partner_b_id;
-      const rightId = posA.x <= posB.x ? union.partner_b_id : union.partner_a_id;
+      const strokeDasharray = union.union_type === 'partnership' ? '5 3' : undefined;
 
-      edges.push({
-        id: `u-left-${union.id}`,
-        source: leftId,
-        sourceHandle: 'right',
-        target: unionNodeId,
-        targetHandle: 'left',
-        type: 'straight',
-        style: { stroke: '#785E3A', strokeWidth: 1.75 },
-      });
+      edges.push(
+        makeEdge(
+          `u-left-${union.id}`,
+          leftId,
+          unionNodeId,
+          'right',
+          'left',
+          'straight',
+          { stroke: '#785E3A', strokeWidth: 1.75, strokeDasharray },
+          {
+            kind: 'union',
+            relationId: union.id,
+            unionGroupId: union.id,
+            unionId: union.id,
+            unionType: union.union_type,
+            unionStatus: union.status,
+            partnerAId: union.partner_a_id,
+            partnerBId: union.partner_b_id,
+            sourcePersonId: leftId,
+            targetPersonId: rightId,
+          },
+          canEdit ? 'source' : false
+        )
+      );
 
-      edges.push({
-        id: `u-right-${union.id}`,
-        source: rightId,
-        sourceHandle: 'left',
-        target: unionNodeId,
-        targetHandle: 'right',
-        type: 'straight',
-        style: { stroke: '#785E3A', strokeWidth: 1.75 },
-      });
+      edges.push(
+        makeEdge(
+          `u-right-${union.id}`,
+          unionNodeId,
+          rightId,
+          'right',
+          'left',
+          'straight',
+          { stroke: '#785E3A', strokeWidth: 1.75, strokeDasharray },
+          {
+            kind: 'union',
+            relationId: union.id,
+            unionGroupId: union.id,
+            unionId: union.id,
+            unionType: union.union_type,
+            unionStatus: union.status,
+            partnerAId: union.partner_a_id,
+            partnerBId: union.partner_b_id,
+            sourcePersonId: leftId,
+            targetPersonId: rightId,
+          },
+          canEdit ? 'target' : false
+        )
+      );
 
-      // Route children shared by both partners out of the unionNode
       const childrenA = new Set(childrenByParent.get(union.partner_a_id) || []);
       const childrenB = new Set(childrenByParent.get(union.partner_b_id) || []);
 
       for (const childId of childrenA) {
         if (childrenB.has(childId) && visibleIds.has(childId)) {
-          edges.push({
-            id: `u-child-${union.id}-${childId}`,
-            source: unionNodeId,
-            sourceHandle: 'bottom',
-            target: childId,
-            targetHandle: 'top',
-            type: 'smoothstep',
-            style: { stroke: '#14532D', strokeWidth: 1.8 },
-          });
+          const relA = pcrByPairKey.get(`${union.partner_a_id}:${childId}`);
+          const relB = pcrByPairKey.get(`${union.partner_b_id}:${childId}`);
+          edges.push(
+            makeEdge(
+              `u-child-${union.id}-${childId}`,
+              unionNodeId,
+              childId,
+              'bottom',
+              'top',
+              'smoothstep',
+              { stroke: '#14532D', strokeWidth: 1.8 },
+              {
+                kind: 'union_child',
+                relationId: relA?.id || union.id,
+                secondaryRelationId: relB?.id,
+                unionId: union.id,
+                partnerAId: union.partner_a_id,
+                partnerBId: union.partner_b_id,
+                targetPersonId: childId,
+              },
+              canEdit ? 'target' : false
+            )
+          );
           handledChildViaUnion.add(`${union.partner_a_id}:${childId}`);
           handledChildViaUnion.add(`${union.partner_b_id}:${childId}`);
         }
       }
     } else {
-      // Cross-row union edge fallback
-      edges.push({
-        id: `u-direct-${union.id}`,
-        source: union.partner_a_id,
-        sourceHandle: 'right',
-        target: union.partner_b_id,
-        targetHandle: 'left',
-        type: 'smoothstep',
-        style: { stroke: '#785E3A', strokeWidth: 1.5, strokeDasharray: '4 3' },
-      });
+      edges.push(
+        makeEdge(
+          `u-direct-${union.id}`,
+          union.partner_a_id,
+          union.partner_b_id,
+          'right',
+          'left',
+          'smoothstep',
+          { stroke: '#785E3A', strokeWidth: 1.6, strokeDasharray: '4 3' },
+          {
+            kind: 'union',
+            relationId: union.id,
+            unionGroupId: union.id,
+            unionId: union.id,
+            unionType: union.union_type,
+            unionStatus: union.status,
+            partnerAId: union.partner_a_id,
+            partnerBId: union.partner_b_id,
+            sourcePersonId: union.partner_a_id,
+            targetPersonId: union.partner_b_id,
+          },
+          canEdit
+        )
+      );
     }
   }
 
-  // 5. Remaining parent-child edges (single known parent or non-united parents)
+  // 5. Remaining parent-child edges
   for (const rel of parentChildRelations) {
     if (!visibleIds.has(rel.parent_id) || !visibleIds.has(rel.child_id)) continue;
     if (handledChildViaUnion.has(`${rel.parent_id}:${rel.child_id}`)) continue;
 
-    edges.push({
-      id: `pc-${rel.id}`,
-      source: rel.parent_id,
-      sourceHandle: 'bottom',
-      target: rel.child_id,
-      targetHandle: 'top',
-      type: 'smoothstep',
-      style: { stroke: '#14532D', strokeWidth: 1.75 },
-    });
+    const isAdoptive = rel.relation_role.startsWith('adoptive');
+    edges.push(
+      makeEdge(
+        `pc-${rel.id}`,
+        rel.parent_id,
+        rel.child_id,
+        'bottom',
+        'top',
+        'smoothstep',
+        {
+          stroke: '#14532D',
+          strokeWidth: 1.75,
+          strokeDasharray: isAdoptive ? '6 3' : undefined,
+        },
+        {
+          kind: 'parent_child',
+          relationId: rel.id,
+          parentChildRole: rel.relation_role,
+          sourcePersonId: rel.parent_id,
+          targetPersonId: rel.child_id,
+        },
+        canEdit
+      )
+    );
   }
 
-  // 6. Explicit sibling links (dashed warm line)
+  // 6. Explicit sibling links
   for (const sib of siblingRelations) {
     if (!visibleIds.has(sib.person_a_id) || !visibleIds.has(sib.person_b_id)) continue;
-    edges.push({
-      id: `sib-${sib.id}`,
-      source: sib.person_a_id,
-      sourceHandle: 'right',
-      target: sib.person_b_id,
-      targetHandle: 'left',
-      type: 'smoothstep',
-      style: { stroke: '#A8A29E', strokeWidth: 1.25, strokeDasharray: '5 4' },
-    });
+    edges.push(
+      makeEdge(
+        `sib-${sib.id}`,
+        sib.person_a_id,
+        sib.person_b_id,
+        'right',
+        'left',
+        'smoothstep',
+        { stroke: '#A8A29E', strokeWidth: 1.5, strokeDasharray: '5 4' },
+        {
+          kind: 'sibling',
+          relationId: sib.id,
+          siblingType: sib.sibling_type,
+          sourcePersonId: sib.person_a_id,
+          targetPersonId: sib.person_b_id,
+        },
+        canEdit
+      )
+    );
   }
 
   return {

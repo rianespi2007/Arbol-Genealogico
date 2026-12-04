@@ -93,14 +93,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         if (status.configured && status.schemaReady) {
           try {
-            const session = await api.refreshSession();
+            const session = await api.getSession();
             if (!active) return;
-            setAccessToken(session.accessToken);
-            setUser(session.user);
-            setProfile(session.profile);
-            lastActivityRef.current = Date.now();
-            const me = await api.getMe();
-            if (active) setSettings(me.settings);
+            if (session.authenticated && session.accessToken && session.user && session.profile) {
+              setAccessToken(session.accessToken);
+              setUser(session.user);
+              setProfile(session.profile);
+              lastActivityRef.current = Date.now();
+              const me = await api.getMe();
+              if (active) setSettings(me.settings);
+            }
           } catch {
             // No active cookie session yet
           }

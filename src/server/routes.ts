@@ -11,6 +11,7 @@ import type {
   Person,
   SiblingRelation,
   Story,
+  TreeLayoutState,
   UnionRelation,
 } from '../types/genealogy.ts';
 import {
@@ -160,6 +161,34 @@ function canViewInternalNotes(req: AuthenticatedRequest): boolean {
 
 function sanitizePersonForCaller(person: Person, allowNotes: boolean): Person {
   return allowNotes ? person : { ...person, notes: '' };
+}
+
+const treeLayoutSchema = z.object({
+  positions: z
+    .record(
+      z.string().min(1).max(120),
+      z.object({
+        x: z.number().finite().min(-100000).max(100000),
+        y: z.number().finite().min(-100000).max(100000),
+      })
+    )
+    .default({}),
+  edgePrefs: z
+    .record(
+      z.string().min(1).max(180),
+      z.object({
+        sourceHandle: z.enum(['top', 'bottom', 'left', 'right']).optional(),
+        targetHandle: z.enum(['top', 'bottom', 'left', 'right']).optional(),
+        edgeType: z.enum(['smoothstep', 'default', 'straight', 'step']).optional(),
+      })
+    )
+    .default({}),
+});
+
+function sanitizeTreeLayout(raw: unknown): TreeLayoutState {
+  const parsed = treeLayoutSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  return { positions: {}, edgePrefs: {} };
 }
 
 function extractLeadingYear(dateStr: string | null | undefined): number | null {
@@ -691,6 +720,53 @@ export function createApiRouter() {
     }
   });
 
+  router.get('/auth/session', async (req, res) => {
+    const env = getSupabaseEnv();
+    if (!env.configured) {
+      res.json({ authenticated: false });
+      return;
+    }
+
+    const cookies = parseCookies(req.headers.cookie);
+    const refreshToken = cookies[REFRESH_COOKIE_NAME];
+    if (!refreshToken) {
+      res.json({ authenticated: false });
+      return;
+    }
+
+    try {
+      const anon = createAnonSupabaseClient();
+      const { data, error } = await anon.auth.refreshSession({ refresh_token: refreshToken });
+
+      if (error || !data.session || !data.user) {
+        clearRefreshCookie(res);
+        res.json({ authenticated: false });
+        return;
+      }
+
+      const userClient = createUserSupabaseClient(data.session.access_token);
+      const profile = await findExistingUserProfile(data.user, userClient);
+      if (!profile || getProfileAccessError(profile)) {
+        clearRefreshCookie(res);
+        res.json({ authenticated: false });
+        return;
+      }
+
+      setRefreshCookie(res, data.session.refresh_token);
+
+      res.json({
+        authenticated: true,
+        accessToken: data.session.access_token,
+        expiresAt: data.session.expires_at,
+        user: { id: data.user.id, email: data.user.email },
+        profile,
+      });
+    } catch {
+      clearRefreshCookie(res);
+      res.json({ authenticated: false });
+    }
+  });
+
   router.post('/auth/logout', async (req, res) => {
     if (!assertCsrfHeader(req, res)) return;
 
@@ -841,6 +917,10 @@ export function createApiRouter() {
         updated_at: new Date().toISOString(),
       };
 
+      const treeLayout = sanitizeTreeLayout(
+        (rawSettings as { tree_layout?: unknown })?.tree_layout
+      );
+
       const settings = allowNotes
         ? rawSettings
         : {
@@ -857,12 +937,58 @@ export function createApiRouter() {
         generationsCount,
         hasSampleData: persons.some((p) => p.is_sample),
         settings,
+        treeLayout,
       });
     } catch (err) {
       console.error('Error en /tree:', err);
       res.status(500).json({ error: 'Error al cargar el árbol genealógico.' });
     }
   });
+
+  router.put(
+    '/tree/layout',
+    requireAuth,
+    requireRole(['admin', 'editor']),
+    async (req: AuthenticatedRequest, res) => {
+      if (!assertCsrfHeader(req, res)) return;
+      const parsed = treeLayoutSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Distribución del árbol inválida.',
+        });
+        return;
+      }
+
+      try {
+        const { error } = await req.auth!.supabase
+          .from('family_settings')
+          .update({ tree_layout: parsed.data })
+          .eq('id', 1);
+
+        if (error) {
+          const msg = (error.message || '').toLowerCase();
+          if (
+            error.code === '42703' ||
+            error.code === 'PGRST204' ||
+            msg.includes('tree_layout')
+          ) {
+            res.status(409).json({
+              error:
+                'Falta habilitar la columna tree_layout en Supabase para compartir la vista con el público.',
+              code: 'MISSING_TREE_LAYOUT_COLUMN',
+            });
+            return;
+          }
+          throw error;
+        }
+
+        res.json({ ok: true, treeLayout: parsed.data });
+      } catch (err) {
+        console.error('Error al guardar diseño del árbol:', err);
+        res.status(500).json({ error: 'No se pudo guardar la organización del árbol.' });
+      }
+    }
+  );
 
   // ==========================================================================
   // 4. INTEGRANTES FAMILIARES (CRUD + PERFIL COMPLETO + PAPELERA)
@@ -1318,6 +1444,38 @@ export function createApiRouter() {
     }
   );
 
+  router.patch(
+    '/relations/parent-child/:id',
+    requireAuth,
+    requireRole(['admin', 'editor']),
+    async (req: AuthenticatedRequest, res) => {
+      const idCheck = z.string().uuid().safeParse(req.params.id);
+      if (!idCheck.success) {
+        res.status(400).json({ error: 'Identificador inválido.' });
+        return;
+      }
+
+      const parsed = parentChildSchema.pick({ relation_role: true }).safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Rol inválido.' });
+        return;
+      }
+
+      try {
+        const { data: updated, error } = await req.auth!.supabase
+          .from('parent_child_relations')
+          .update({ relation_role: parsed.data.relation_role })
+          .eq('id', idCheck.data)
+          .select('*')
+          .single();
+        if (error) throw error;
+        res.json(updated);
+      } catch {
+        res.status(500).json({ error: 'No se pudo actualizar la relación padre-hijo.' });
+      }
+    }
+  );
+
   router.delete(
     '/relations/parent-child/:id',
     requireAuth,
@@ -1552,6 +1710,38 @@ export function createApiRouter() {
         res.status(201).json(created);
       } catch {
         res.status(500).json({ error: 'No se pudo registrar la relación de hermandad.' });
+      }
+    }
+  );
+
+  router.patch(
+    '/relations/sibling/:id',
+    requireAuth,
+    requireRole(['admin', 'editor']),
+    async (req: AuthenticatedRequest, res) => {
+      const idCheck = z.string().uuid().safeParse(req.params.id);
+      if (!idCheck.success) {
+        res.status(400).json({ error: 'Identificador inválido.' });
+        return;
+      }
+
+      const parsed = siblingSchema.pick({ sibling_type: true }).safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message || 'Tipo inválido.' });
+        return;
+      }
+
+      try {
+        const { data: updated, error } = await req.auth!.supabase
+          .from('sibling_relations')
+          .update({ sibling_type: parsed.data.sibling_type })
+          .eq('id', idCheck.data)
+          .select('*')
+          .single();
+        if (error) throw error;
+        res.json(updated);
+      } catch {
+        res.status(500).json({ error: 'No se pudo actualizar la relación de hermandad.' });
       }
     }
   );

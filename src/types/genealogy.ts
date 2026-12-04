@@ -39,6 +39,19 @@ export interface UserProfile {
   updated_at: string;
 }
 
+export type EdgeCurveStyle = 'smoothstep' | 'default' | 'straight' | 'step';
+
+export interface TreeEdgePref {
+  sourceHandle?: string;
+  targetHandle?: string;
+  edgeType?: EdgeCurveStyle;
+}
+
+export interface TreeLayoutState {
+  positions: Record<string, { x: number; y: number }>;
+  edgePrefs: Record<string, TreeEdgePref>;
+}
+
 export interface FamilySettings {
   id: number;
   family_name: string;
@@ -47,6 +60,7 @@ export interface FamilySettings {
   default_signup_role: 'editor' | 'viewer';
   allowed_email_domains?: string[];
   session_idle_minutes?: number;
+  tree_layout?: TreeLayoutState;
   last_backup_at: string | null;
   updated_at: string;
 }
@@ -180,6 +194,7 @@ export interface TreeDataset {
   generationsCount: number;
   hasSampleData: boolean;
   settings: FamilySettings;
+  treeLayout?: TreeLayoutState;
 }
 
 export interface DashboardSummary {

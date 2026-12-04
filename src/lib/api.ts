@@ -8,6 +8,7 @@ import type {
   SecurityAuditLog,
   Story,
   TreeDataset,
+  TreeLayoutState,
   UserProfile,
 } from '../types/genealogy';
 
@@ -138,6 +139,14 @@ export const api = {
       skipAuthRefresh: true,
     }),
 
+  getSession: () =>
+    apiRequest<{
+      authenticated: boolean;
+      accessToken?: string;
+      user?: { id: string; email: string };
+      profile?: UserProfile;
+    }>('/api/auth/session', { skipAuthRefresh: true }),
+
   refreshSession: () =>
     apiRequest<{
       accessToken: string;
@@ -161,6 +170,11 @@ export const api = {
 
   getDashboard: () => apiRequest<DashboardSummary>('/api/dashboard'),
   getTree: () => apiRequest<TreeDataset>('/api/tree'),
+  saveTreeLayout: (layout: TreeLayoutState) =>
+    apiRequest<{ ok: boolean; treeLayout: TreeLayoutState }>('/api/tree/layout', {
+      method: 'PUT',
+      body: JSON.stringify(layout),
+    }),
 
   getPersonDossier: (id: string) =>
     apiRequest<{
@@ -224,6 +238,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  updateParentChild: (id: string, payload: { relation_role: string }) =>
+    apiRequest(`/api/relations/parent-child/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
   deleteParentChild: (id: string) =>
     apiRequest(`/api/relations/parent-child/${id}`, { method: 'DELETE' }),
 
@@ -244,6 +264,12 @@ export const api = {
   createSibling: (payload: { person_a_id: string; person_b_id: string; sibling_type: string }) =>
     apiRequest('/api/relations/sibling', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateSibling: (id: string, payload: { sibling_type: string }) =>
+    apiRequest(`/api/relations/sibling/${id}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     }),
 

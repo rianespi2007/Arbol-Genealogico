@@ -36,6 +36,7 @@ create table if not exists public.family_settings (
     'proton.me', 'protonmail.com'
   ],
   session_idle_minutes integer not null default 30 check (session_idle_minutes >= 5 and session_idle_minutes <= 480),
+  tree_layout jsonb not null default '{"positions":{},"edgePrefs":{}}'::jsonb,
   last_backup_at timestamptz,
   updated_at timestamptz not null default now()
 );
